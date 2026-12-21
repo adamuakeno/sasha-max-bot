@@ -5,6 +5,7 @@ import { Bot } from '@maxhub/max-bot-api-client-ts';
 import { randomUUID } from 'crypto';
 import { readFileSync, writeFileSync, existsSync } from 'fs';
 import 'dotenv/config';
+import express from 'express';
 
 const bot = new Bot(process.env.BOT_TOKEN);
 
@@ -341,4 +342,27 @@ if (ADMIN_ID) {
 } else {
     console.log(`⚠️ ADMIN_USER_ID не задан. Добавь его в .env и Railway, чтобы включить режим ассистента.`);
 }
+// === HTTP-МОСТ ДЛЯ MACRODROID (мозг дяди Саши) ===
+const app = express();
+app.use(express.json());
+const brainHistory = new Map();
+
+app.post('/ask', async (req, res) => {
+    const { text, chatName } = req.body || {};
+    if (!text) return res.status(400).send('empty');
+    let userName = chatName || 'племянник';
+    const known = family.children.find(c => (chatName || '').toLowerCase().includes(c.name.toLowerCase()));
+    if (known) userName = known.name;
+    const key = chatName || 'default';
+    if (!brainHistory.has(key)) brainHistory.set(key, []);
+    const hist = brainHistory.get(key);
+    hist.push({ role: 'user', text });
+    const reply = await askLLM(text, userName, hist, false);
+    hist.push({ role: 'assistant', text: reply || '...'});
+    if (hist.length > 20) hist.splice(0, hist.length - 20);
+    res.send(reply || 'Ой, задумался...');
+});
+
+const PORT = process.env.PORT || 8080;
+app.listen(PORT, () => console.log(`🧠 Мозг для MacroDroid на порту ${PORT}`));
 bot.start();
