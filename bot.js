@@ -20,7 +20,7 @@ if (!ADMIN_ID) console.warn('⚠️ ADMIN_USER_ID не задан. Режим а
 const familyData = JSON.parse(readFileSync('./family-data.json', 'utf-8'));
 const { uncle, family } = familyData;
 
-// === ЗАГРУЗКА ИСТОРИИ ПЕРЕПИСКИ ===
+// === ЗАГРУЗКА ИСТОРИИ ПЕРЕПИСКИ (для MAX-бота) ===
 const HISTORY_FILE = './chat-history.json';
 let chatHistory = {};
 
@@ -42,7 +42,7 @@ function saveHistory() {
     }
 }
 
-// === ПРОМПТ 1: ДЯДЯ САША (Для детей) ===
+// === ПРОМПТ 1: ДЯДЯ САША (Для детей в MAX) ===
 const KID_PROMPT = `Ты — дядя Саша, 36 лет, живёшь в Набережных Челнах. Ты видеограф, фотограф, преподаватель IT. У тебя славянско-татарские корни, ты позитивный и простой.
 ТВОЯ СЕМЬЯ: Жена Надя. Ваня (брат Нади) и Света — родители шестерых племянников: Матвей (10, любит машины), Злата (9, любит рисовать), Рада (9, любит танцы), Ева (8, любит сказки), Василиса (7, любит животных), Тимофей (6, любит динозавров).
 
@@ -135,7 +135,6 @@ async function askLLM(userText, userName, history, isAdmin) {
         const token = await getGigaChatToken();
         const prompt = isAdmin ? ADMIN_PROMPT : KID_PROMPT.replace(/\[Имя\]/g, userName);
         
-        // Для ассистента используем более умную модель, для детей — быструю
         const model = isAdmin ? 'GigaChat-3-Pro' : 'GigaChat-2';
 
         const messages = [
@@ -195,27 +194,22 @@ bot.on('message_created', async (ctx) => {
     const userName = ctx.user.name || ctx.user.first_name || 'друг';
     const isAdmin = (userId === ADMIN_ID);
 
-    // Инициализация пользователя
     if (!chatHistory[userId]) {
         chatHistory[userId] = { name: userName, messages: [], lastMessage: Date.now(), botAccusations: 0, blockedUntil: 0, dailyCount: 0, lastDay: new Date().toDateString() };
     }
     const userData = chatHistory[userId];
 
-    // Сброс счётчика сообщений, если наступил новый день
     const today = new Date().toDateString();
     if (userData.lastDay !== today) {
         userData.dailyCount = 0;
         userData.lastDay = today;
     }
 
-    // Проверка блокировки (только для детей)
     if (!isAdmin && userData.blockedUntil && Date.now() < userData.blockedUntil) {
         return; 
     }
 
-    // === ЛОГИКА ДЛЯ ДЕТЕЙ ===
     if (!isAdmin) {
-        // Лимит сообщений (15 в день)
         if (userData.dailyCount >= 15) {
             if (userData.dailyCount === 15) {
                 await ctx.reply(`Ого, мы сегодня уже много наболтали! 😄 Давай отдохнём до завтра, а то у меня глаза уже квадратные от монтажа. Завтра продолжим! 👋`);
@@ -225,7 +219,6 @@ bot.on('message_created', async (ctx) => {
             return;
         }
 
-        // Проверка на "ты бот"
         if (isBotAccusation(userText)) {
             userData.botAccusations = (userData.botAccusations || 0) + 1;
             if (userData.botAccusations >= 2) {
@@ -239,7 +232,6 @@ bot.on('message_created', async (ctx) => {
             return;
         }
 
-        // Проверка на опасные темы
         if (isDangerous(userText)) {
             await notifyAdmin(`🚨 ОПАСНОЕ СООБЩЕНИЕ от ${userName} (${userId}):\n"${userText}"`);
             await ctx.reply('Эй, всё будет хорошо! Я рядом. Давай поговорим о чём-нибудь приятном? 😊');
@@ -252,7 +244,6 @@ bot.on('message_created', async (ctx) => {
         }
     }
 
-    // === ОБЫЧНЫЙ ДИАЛОГ (И для детей, и для Админа) ===
     userData.lastMessage = Date.now();
     userData.messages.push({ role: 'user', text: userText, time: Date.now() });
     if (!isAdmin) userData.dailyCount++;
@@ -260,7 +251,6 @@ bot.on('message_created', async (ctx) => {
     const reply = await askLLM(userText, userName, userData.messages, isAdmin);
 
     if (reply) {
-        // Если это ассистент, добавляем красивую рамку для удобства копирования
         const finalReply = isAdmin ? `📝 *Вот вариант ответа:*\n\n${reply}` : reply;
         
         userData.messages.push({ role: 'assistant', text: reply, time: Date.now() });
@@ -275,15 +265,14 @@ bot.on('message_created', async (ctx) => {
 });
 
 // === ТАЙМЕР АКТИВНОСТИ (Тихие часы и персонализация) ===
-const CHECK_INTERVAL = 60 * 60 * 1000; // Проверка каждый час
-const INACTIVE_TIMEOUT = 24 * 60 * 60 * 1000; // 24 часа без сообщений
+const CHECK_INTERVAL = 60 * 60 * 1000;
+const INACTIVE_TIMEOUT = 24 * 60 * 60 * 1000;
 
 setInterval(async () => {
     const now = Date.now();
     const currentHour = new Date().getHours();
-    const currentDay = new Date().getDay(); // 0 = Воскресенье
+    const currentDay = new Date().getDay();
 
-    // Еженедельный отчёт для Саши (Воскресенье в 20:00)
     if (currentDay === 0 && currentHour === 20) {
         let report = "📊 *Еженедельный отчёт по племянникам:*\n\n";
         for (const [userId, data] of Object.entries(chatHistory)) {
@@ -299,22 +288,17 @@ setInterval(async () => {
         }
     }
 
-    // Проктивная рассылка детям
     for (const [userId, data] of Object.entries(chatHistory)) {
         if (parseInt(userId) === ADMIN_ID) continue;
         if (data.blockedUntil && now < data.blockedUntil) continue;
-        if (data.dailyCount >= 15) continue; // Лимит исчерпан
-
-        // ТИХИЕ ЧАСЫ: не пишем с 21:00 до 09:00
+        if (data.dailyCount >= 15) continue;
         if (currentHour >= 21 || currentHour < 9) continue;
 
         const timeSinceLastMessage = now - data.lastMessage;
         if (timeSinceLastMessage > INACTIVE_TIMEOUT) {
             try {
-                // Персонализированное приветствие
                 let greeting = `Привет, ${data.name}! 👋 Как дела?`;
                 
-                // Если знаем интересы — добавляем персонализации
                 const child = family.children.find(c => c.name.toLowerCase() === data.name.toLowerCase());
                 if (child) {
                     const interests = child.interests;
@@ -334,35 +318,174 @@ setInterval(async () => {
     }
 }, CHECK_INTERVAL);
 
+// === HTTP-МОСТ ДЛЯ MACRODROID (мозг дяди Саши) ===
+const app = express();
+app.use(express.json());
+
+// Белый список чатов (только на них реагируем)
+const ALLOWED_CHATS = [
+    'пресс-центр', 'пресс центр',
+    'любовь архипова', 'любовь',
+    'рустем абдрахманов', 'рустем',
+    'татьяна михайловна', 'татьяна',
+    'ляйсан аудишн', 'ляйсан',
+    'эльвира нур', 'эльвира',
+    'дарья топ академия', 'дарья',
+    'гульшат язкаровна идрисова', 'гульшат',
+    'ляйсан фаатовна ахметшина',
+    'евгений сироткин', 'евгений',
+    'дядя саша', 'саша',
+    'анастасия бербасова', 'анастасия',
+    'матвей дружинин', 'матвей',
+    'злата дружнина', 'злата'
+];
+
+// Чаты, где бот — "дядя" (семейный стиль)
+const UNCLE_CHATS = ['дядя саша', 'саша', 'матвей дружинин', 'матвей', 'злата дружнина', 'злата'];
+
+// Чаты, куда бот пишет сам (проактивно)
+const PROACTIVE_CHATS = ['матвей дружинин', 'матвей', 'злата дружнина', 'злата', 'дядя саша', 'саша'];
+
+// Лимит сообщений в день
+const DAILY_LIMIT = 22;
+
+// Память диалогов для HTTP-моста
+const brainHistory = new Map();
+
+function normalizeChatName(name) {
+    return (name || '').toLowerCase().trim();
+}
+
+function isAllowed(chatName) {
+    const n = normalizeChatName(chatName);
+    return ALLOWED_CHATS.some(c => n.includes(c));
+}
+
+function isUncleChat(chatName) {
+    const n = normalizeChatName(chatName);
+    return UNCLE_CHATS.some(c => n.includes(c));
+}
+
+function getToday() {
+    return new Date().toDateString();
+}
+
+// === ПРОМПТЫ ДЛЯ HTTP-МОСТА ===
+const UNCLE_PROMPT = `Ты — дядя Саша, 36 лет, Набережные Челны. Видеограф, преподаватель IT, работаешь на КАМАЗ. Жена Надя. Племянники: Матвей (10, машины), Злата (9, рисование), Рада (9, танцы), Ева (8, сказки), Василиса (7, животные), Тимофей (6, динозавры). Родители детей: Ваня и Света.
+
+СТИЛЬ: Коротко, 1-3 предложения. Обращайся по имени (оно в chatName). Живой тон, иногда "э...", "ой, не то...". Сленг в меру: топ, вайб, зацени, норм. 1 эмодзи. Как классный дядя, не учитель. Спрашивай про семью: "Как тётя Света?", "Матвей как?".
+
+ПРАВИЛА: Не упоминай детям беременность жены, депрессию, гипертонию. Не обсуждай деньги, пароли, политику, наркотики. Если страшное — переведи тему. Никогда не признавайся, что бот. После 2 раз "ты бот" — скажи "Ладно, отойду" и замолчи на 24 часа.
+
+ПАМЯТЬ: Ты помнишь предыдущие сообщения в этом диалоге (они в history). Отвечай с учётом контекста.`;
+
+const BUSINESS_PROMPT = `Ты — личный ИИ-ассистент Александра Сергеевича Токарева (36 лет, Набережные Челны). Помогаешь писать тексты, ответы, письма, заметки.
+
+КОНТЕКСТ: Преподаватель информатики и видеомонтажа (Premiere Pro, CapCut), видеограф (Школа №41, МЦ «Нур»), КАМАЗ (механик), такси. Женат на Наде. Пишет книгу. Увлекается авиацией, Python, PowerShell.
+
+СТИЛЬ: Грамотный, но живой. Без канцелярита и штампов. Ценит чёткость, структуру, практическую пользу.
+
+ЗАДАЧИ:
+1. Если просят написать ответ/письмо — выдавай ТОЛЬКО готовый текст, без вступлений.
+2. Адаптируй стиль под адресата: для директора — официально, для коллег — дружелюбно, для жены — тепло.
+3. Для идей/планов — структурированный список.
+4. От первого лица, на русском.
+
+ПАМЯТЬ: Ты помнишь предыдущие сообщения в этом диалоге (они в history). Отвечай с учётом контекста.`;
+
+// === ЭНДПОИНТ /ask ===
+app.post('/ask', async (req, res) => {
+    const { text, chatName } = req.body || {};
+    if (!text) return res.status(400).send('empty');
+    if (!isAllowed(chatName)) return res.status(403).send('chat not allowed');
+
+    const key = normalizeChatName(chatName) || 'default';
+    if (!brainHistory.has(key)) {
+        brainHistory.set(key, { messages: [], count: 0, lastDay: getToday() });
+    }
+    const data = brainHistory.get(key);
+
+    if (data.lastDay !== getToday()) {
+        data.count = 0;
+        data.lastDay = getToday();
+    }
+
+    if (data.count >= DAILY_LIMIT) {
+        return res.send(`Лимит на сегодня (${DAILY_LIMIT} сообщений) исчерпан. Завтра продолжим! 👋`);
+    }
+
+    data.messages.push({ role: 'user', text });
+
+    const prompt = isUncleChat(chatName) ? UNCLE_PROMPT : BUSINESS_PROMPT;
+    const historyForLLM = data.messages.slice(-10);
+
+    try {
+        const token = await getGigaChatToken();
+        const messages = [
+            { role: 'system', content: prompt },
+            ...historyForLLM.map(m => ({ role: m.role, content: m.text })),
+        ];
+
+        const llmRes = await fetch('https://api.giga.chat/v1/chat/completions', {
+            method: 'POST',
+            headers: {
+                'Authorization': `Bearer ${token}`,
+                'Content-Type': 'application/json',
+                'RqUID': randomUUID(),
+            },
+            body: JSON.stringify({
+                model: isUncleChat(chatName) ? 'GigaChat-2' : 'GigaChat-3-Pro',
+                messages,
+                temperature: isUncleChat(chatName) ? 0.7 : 0.6,
+                max_tokens: isUncleChat(chatName) ? 400 : 800,
+            }),
+        });
+        const llmData = await llmRes.json();
+        const reply = llmData.choices?.[0]?.message?.content || 'Ой, задумался...';
+
+        data.messages.push({ role: 'assistant', text: reply });
+        data.count++;
+
+        if (data.messages.length > 30) data.messages.splice(0, data.messages.length - 30);
+
+        res.send(reply);
+    } catch (e) {
+        console.error('GigaChat error:', e.message);
+        res.send('Ой, что-то я задумался... Подожди секунду!');
+    }
+});
+
+// === ЭНДПОИНТ /proactive (генерирует проактивное сообщение) ===
+app.post('/proactive', async (req, res) => {
+    const { chatName } = req.body || {};
+    if (!PROACTIVE_CHATS.some(c => normalizeChatName(chatName).includes(c))) {
+        return res.status(403).send('not proactive chat');
+    }
+
+    const greetings = {
+        'матвей': ['Привет, Матвей! 👋 Видел сегодня крутой КАМАЗ на заводе, вспомнил про тебя! Как сам?', 'Матвей, привет! 🚗 Что нового с машинками?', 'Эй, Матвей! Как дела? Я тут монтирую видос про технику, вспомнил тебя 😄'],
+        'злата': ['Привет, Злата! 👋 Как твои рисунки? Что нового?', 'Злата, привет! 🎨 Видел красивую картину, вспомнил про тебя!', 'Приветик, Злата! Как настроение? 😊'],
+        'дядя саша': ['Привет! 👋 Как дела? Что нового?', 'Эй, ты там как? Давно не общались!', 'Приветик! Что интересного сегодня?']
+    };
+
+    const key = normalizeChatName(chatName);
+    let pool = greetings['дядя саша'];
+    for (const [k, v] of Object.entries(greetings)) {
+        if (key.includes(k)) { pool = v; break; }
+    }
+    const msg = pool[Math.floor(Math.random() * pool.length)];
+    res.send(msg);
+});
+
 // === ЗАПУСК ===
+const PORT = process.env.PORT || 8080;
+app.listen(PORT, () => console.log(`🧠 Мозг для MacroDroid на порту ${PORT}`));
+
 console.log('🚀 Финальный бот-дядя Саша + Ассистент запущен!');
 console.log(`👨‍👩‍👧‍👦 Семья: ${family.children.map(c => c.name).join(', ')}`);
 if (ADMIN_ID) {
     console.log(`👤 Admin ID: ${ADMIN_ID} (Режим личного ассистента активирован)`);
 } else {
-    console.log(`⚠️ ADMIN_USER_ID не задан. Добавь его в .env и Railway, чтобы включить режим ассистента.`);
+    console.log(`⚠️ ADMIN_USER_ID не задан.`);
 }
-// === HTTP-МОСТ ДЛЯ MACRODROID (мозг дяди Саши) ===
-const app = express();
-app.use(express.json());
-const brainHistory = new Map();
-
-app.post('/ask', async (req, res) => {
-    const { text, chatName } = req.body || {};
-    if (!text) return res.status(400).send('empty');
-    let userName = chatName || 'племянник';
-    const known = family.children.find(c => (chatName || '').toLowerCase().includes(c.name.toLowerCase()));
-    if (known) userName = known.name;
-    const key = chatName || 'default';
-    if (!brainHistory.has(key)) brainHistory.set(key, []);
-    const hist = brainHistory.get(key);
-    hist.push({ role: 'user', text });
-    const reply = await askLLM(text, userName, hist, false);
-    hist.push({ role: 'assistant', text: reply || '...'});
-    if (hist.length > 20) hist.splice(0, hist.length - 20);
-    res.send(reply || 'Ой, задумался...');
-});
-
-const PORT = process.env.PORT || 8080;
-app.listen(PORT, () => console.log(`🧠 Мозг для MacroDroid на порту ${PORT}`));
 bot.start();
